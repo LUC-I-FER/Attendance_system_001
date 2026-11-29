@@ -405,12 +405,17 @@ public:
     }
 
     // 11. Generate verified attendance CSV to LittleFS and return its file path
+    // 11. Generate attendance CSV (all enrolled students marked PRESENT or ABSENT)
     bool generateAttendanceCSV(const char* classCode, const char* date, char* outPath, size_t pathLen) {
         ClassRecord* cls = classDB.searchByCode(classCode);
         if (!cls) return false;
 
+        uint8_t targetBit = cls->classBit;
+        char targetCode[16];
+        copyStr(targetCode, cls->classCode, sizeof(targetCode));
+
         if (!LittleFS.exists("/logs")) LittleFS.mkdir("/logs");
-        snprintf(outPath, pathLen, "/logs/%s_%s.csv", date, cls->classCode);
+        snprintf(outPath, pathLen, "/logs/%s_%s.csv", date, targetCode);
 
         File file = LittleFS.open(outPath, FILE_WRITE);
         if (!file) return false;
@@ -418,12 +423,28 @@ public:
         file.println("RollNumber,Name,MAC,ClassCode,Date,Status");
 
         if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
-            for (size_t i = 0; i < capturedCount; i++) {
-                Student* s = studentDB.searchByMacAddress(capturedMacs[i]);
-                if (s && StudentDB::isEnrolled(s, cls->classBit)) {
-                    file.printf("%s,%s,%s,%s,%s,PRESENT\n",
-                                s->rollNumber, s->name, s->macAddress, cls->classCode, date);
+            size_t totalStudents = studentDB.getStudentCount();
+            Student s;
+
+            for (size_t i = 0; i < totalStudents; i++) {
+                if (!studentDB.getStudentAt(i, s)) continue;
+                if (!StudentDB::isEnrolled(&s, targetBit)) continue;
+
+                bool isPresent = false;
+                for (size_t j = 0; j < capturedCount; j++) {
+                    if (strcasecmp(capturedMacs[j], s.macAddress) == 0) {
+                        isPresent = true;
+                        break;
+                    }
                 }
+
+                file.printf("%s,%s,%s,%s,%s,%s\n",
+                            s.rollNumber,
+                            s.name,
+                            s.macAddress,
+                            targetCode,
+                            date,
+                            isPresent ? "PRESENT" : "ABSENT");
             }
             xSemaphoreGive(adminMutex);
         }
