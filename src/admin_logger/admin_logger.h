@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <LittleFS.h>
 #include <strings.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -16,16 +17,28 @@ enum SystemMode {
     HEAL_MODE
 };
 
+struct AdminAccount {
+    char username[24];
+    char password[24];
+    char macAddress[18];
+};
+
 class AdminLogger {
 private:
     StudentDB& studentDB;
     ClassDB& classDB;
+
+    AdminAccount admin;
 
     ClassRecord activeClass;
     bool hasActiveClass;
 
     char capturedMacs[MAX_CAPTURED_MACS][18];
     size_t capturedCount;
+
+    char lastEnrolledStudent[48];
+    size_t enrollSessionCount;
+    bool newEnrollFlag;
 
     SystemMode mode;
     SemaphoreHandle_t adminMutex;
@@ -43,7 +56,10 @@ private:
 public:
     AdminLogger(StudentDB& sdb, ClassDB& cdb, bool debug = true)
         : studentDB(sdb), classDB(cdb), hasActiveClass(false),
-          capturedCount(0), mode(SESSION_MODE), enable_debug(debug) {
+          capturedCount(0), enrollSessionCount(0), newEnrollFlag(false),
+          mode(SESSION_MODE), enable_debug(debug) {
+        memset(&admin, 0, sizeof(admin));
+        lastEnrolledStudent[0] = '\0';
         adminMutex = xSemaphoreCreateMutex();
     }
 
@@ -75,8 +91,30 @@ public:
         return true;
     }
 
-    // 1. Set active class (only if it exists in ClassDB)
-    bool setActiveClass(const char* classCode) {
+    // Admin account configuration and checks
+    void setAdminAccount(const char* username, const char* password, const char* macAddress) {
+        if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
+            copyStr(admin.username, username, sizeof(admin.username));
+            copyStr(admin.password, password, sizeof(admin.password));
+            copyStr(admin.macAddress, macAddress, sizeof(admin.macAddress));
+            xSemaphoreGive(adminMutex);
+        }
+        if (enable_debug) {
+            Serial.printf("[ADMIN] Admin account configured for MAC: %s\n", admin.macAddress);
+        }
+    }
+
+    bool isAdminMac(const char* macAddress) const {
+        if (!macAddress || admin.macAddress[0] == '\0') return false;
+        return strcasecmp(admin.macAddress, macAddress) == 0;
+    }
+
+    const AdminAccount& getAdminAccount() const {
+        return admin;
+    }
+
+    // 1. Activate or deactivate a class (only if it exists in ClassDB)
+    bool setClassStatus(const char* classCode, bool active) {
         ClassRecord* found = classDB.searchByCode(classCode);
         if (!found) {
             if (enable_debug) {
@@ -85,22 +123,37 @@ public:
             return false;
         }
 
-        if (!classDB.setClassActive(classCode, true)) {
+        if (!classDB.setClassActive(classCode, active)) {
             return false;
         }
 
         if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
-            activeClass = *found;
-            activeClass.isActive = true;
-            hasActiveClass = true;
+            if (active) {
+                activeClass = *found;
+                activeClass.isActive = true;
+                hasActiveClass = true;
+            } else if (hasActiveClass && strcasecmp(activeClass.classCode, classCode) == 0) {
+                hasActiveClass = false;
+            }
             xSemaphoreGive(adminMutex);
         }
 
         if (enable_debug) {
-            Serial.printf("[ADMIN] Active class set to: %s (%s) [bit %u]\n",
-                          activeClass.className, activeClass.classCode, activeClass.classBit);
+            Serial.printf("[ADMIN] Class %s (%s) %s [bit %u]\n",
+                          found->className, found->classCode,
+                          active ? "ACTIVATED" : "DEACTIVATED", found->classBit);
         }
         return true;
+    }
+
+    // Convenience wrapper to activate a class
+    bool setActiveClass(const char* classCode) {
+        return setClassStatus(classCode, true);
+    }
+
+    // Snapshot of all classes for GET /api/classes
+    size_t getClasses(ClassRecord* outBuffer, size_t maxCount) {
+        return classDB.getAllClasses(outBuffer, maxCount);
     }
 
     // 2. Store a captured MAC address (thread-safe, ignores duplicates)
@@ -137,6 +190,36 @@ public:
             capturedCount = 0;
             xSemaphoreGive(adminMutex);
         }
+    }
+
+    // Enroll mode notification helpers
+    void resetEnrollStatus() {
+        if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
+            lastEnrolledStudent[0] = '\0';
+            enrollSessionCount = 0;
+            newEnrollFlag = false;
+            xSemaphoreGive(adminMutex);
+        }
+    }
+
+    void notifyStudentEnrolled(const char* name, const char* rollNumber) {
+        if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
+            snprintf(lastEnrolledStudent, sizeof(lastEnrolledStudent), "%s (%s)", name, rollNumber);
+            enrollSessionCount++;
+            newEnrollFlag = true;
+            xSemaphoreGive(adminMutex);
+        }
+    }
+
+    bool getEnrollStatus(char* outStudent, size_t maxLen, size_t& outCount) {
+        bool added = false;
+        if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
+            added = newEnrollFlag;
+            outCount = enrollSessionCount;
+            copyStr(outStudent, lastEnrolledStudent, maxLen);
+            xSemaphoreGive(adminMutex);
+        }
+        return added;
     }
 
     // 3. Set & Get system mode
@@ -271,8 +354,31 @@ public:
         return studentDB.unenrollFromClass(rollNumber, cls->classBit);
     }
 
-    // 11. Export attendance data (stub for now)
-    void exportData() {
-        // TODO: Export verified attendance for activeClass to /logs/<date>_<classCode>.csv
+    // 11. Generate verified attendance CSV to LittleFS and return its file path
+    bool generateAttendanceCSV(const char* classCode, const char* date, char* outPath, size_t pathLen) {
+        ClassRecord* cls = classDB.searchByCode(classCode);
+        if (!cls) return false;
+
+        if (!LittleFS.exists("/logs")) LittleFS.mkdir("/logs");
+        snprintf(outPath, pathLen, "/logs/%s_%s.csv", date, cls->classCode);
+
+        File file = LittleFS.open(outPath, FILE_WRITE);
+        if (!file) return false;
+
+        file.println("RollNumber,Name,MAC,ClassCode,Date,Status");
+
+        if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
+            for (size_t i = 0; i < capturedCount; i++) {
+                Student* s = studentDB.searchByMacAddress(capturedMacs[i]);
+                if (s && StudentDB::isEnrolled(s, cls->classBit)) {
+                    file.printf("%s,%s,%s,%s,%s,PRESENT\n",
+                                s->rollNumber, s->name, s->macAddress, cls->classCode, date);
+                }
+            }
+            xSemaphoreGive(adminMutex);
+        }
+
+        file.close();
+        return true;
     }
 };

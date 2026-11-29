@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Class Enrollment</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      background: #0d0f14; color: #e6edf3;
+      display: flex; align-items: center; justify-content: center;
+      min-height: 100vh; padding: 20px;
+    }
+    .card {
+      background: #161b22; border: 1px solid #6e40c9; border-radius: 14px;
+      padding: 28px 22px; max-width: 380px; width: 100%;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    }
+    h1 { font-size: 1.3rem; color: #d2a8ff; margin-bottom: 6px; text-align: center; }
+    p.sub { font-size: 0.85rem; color: #8b949e; text-align: center; margin-bottom: 20px; }
+    label { display: block; font-size: 0.8rem; color: #8b949e; margin-bottom: 6px; }
+    input {
+      width: 100%; padding: 10px 12px; margin-bottom: 14px;
+      border-radius: 8px; border: 1px solid #30363d;
+      background: #0d1117; color: #e6edf3; font-size: 0.95rem;
+    }
+    button {
+      width: 100%; padding: 11px; border-radius: 8px; border: none;
+      background: #6e40c9; color: #fff; font-size: 0.95rem;
+      font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: #8957e5; }
+    #msg {
+      margin-top: 14px; text-align: center; font-size: 0.88rem;
+      min-height: 20px; color: #3fb950;
+    }
+    #msg.err { color: #f85149; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Student Enrollment</h1>
+    <p class="sub">Register your device for the active class.</p>
+
+    <label for="name">Full Name</label>
+    <input id="name" type="text" placeholder="e.g. Adarsh Meshram" required>
+
+    <label for="roll">Roll Number</label>
+    <input id="roll" type="text" placeholder="e.g. 23104A001" required>
+
+    <button id="submitBtn" onclick="enroll()">Enroll Now</button>
+    <div id="msg"></div>
+  </div>
+
+  <script>
+    async function enroll() {
+      const name = document.getElementById('name').value.trim();
+      const roll = document.getElementById('roll').value.trim();
+      const msg  = document.getElementById('msg');
+      const btn  = document.getElementById('submitBtn');
+
+      if (!name || !roll) {
+        msg.className = 'err';
+        msg.textContent = 'Please enter both your name and roll number.';
+        return;
+      }
+
+      btn.disabled = true;
+      msg.className = '';
+      msg.textContent = 'Enrolling...';
+
+      try {
+        const res = await fetch('/api/student/enroll', {
+          method: 'POST',
+          body: new URLSearchParams({ name, roll })
+        });
+        const text = await res.text();
+        msg.className = res.ok ? '' : 'err';
+        msg.textContent = text;
+        if (!res.ok) btn.disabled = false;
+      } catch (e) {
+        msg.className = 'err';
+        msg.textContent = 'Connection error. Please try again.';
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>

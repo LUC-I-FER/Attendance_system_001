@@ -6,6 +6,7 @@
 #include <LittleFS.h>
 #include <ESPAsyncWebServer.h>
 #include <esp_wifi.h>
+#include <tcpip_adapter.h>
 #include "../admin_logger/admin_logger.h"
 
 #define MAX_AP_STATIONS 10
@@ -26,6 +27,58 @@ private:
     unsigned long disconnectDelayMs;
     PendingKick kickQueue[MAX_AP_STATIONS];
     portMUX_TYPE kickMux = portMUX_INITIALIZER_UNLOCKED;
+
+    // Resolve incoming HTTP client IP to its MAC address
+    bool getClientMac(IPAddress clientIP, char* outMac, size_t maxLen) {
+        wifi_sta_list_t wifi_sta_list;
+        tcpip_adapter_sta_list_t adapter_sta_list;
+        memset(&wifi_sta_list, 0, sizeof(wifi_sta_list));
+        memset(&adapter_sta_list, 0, sizeof(adapter_sta_list));
+
+        if (esp_wifi_ap_get_sta_list(&wifi_sta_list) != ESP_OK) return false;
+        if (tcpip_adapter_get_sta_list(&wifi_sta_list, &adapter_sta_list) != ESP_OK) return false;
+
+        uint32_t targetIP = static_cast<uint32_t>(clientIP);
+        for (int i = 0; i < adapter_sta_list.num; i++) {
+            if (adapter_sta_list.sta[i].ip.addr == targetIP) {
+                const uint8_t* mac = adapter_sta_list.sta[i].mac;
+                snprintf(outMac, maxLen, "%02X:%02X:%02X:%02X:%02X:%02X",
+                         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Check if incoming HTTP client IP belongs to the Admin
+    bool isClientAdmin(IPAddress clientIP) {
+        if (!adminLogger) return false;
+        char macStr[18];
+        if (!getClientMac(clientIP, macStr, sizeof(macStr))) return false;
+        return adminLogger->isAdminMac(macStr);
+    }
+
+    // Fast auth check: trusted Admin MAC passes immediately; others need Basic Auth
+    bool isAdminAuthorized(AsyncWebServerRequest* request) {
+        if (!adminLogger) return false;
+        if (isClientAdmin(request->client()->remoteIP())) return true;
+
+        const AdminAccount& admin = adminLogger->getAdminAccount();
+        if (request->authenticate(admin.username, admin.password)) return true;
+
+        request->requestAuthentication();
+        return false;
+    }
+
+    // Safely extract a required POST parameter into a fixed char buffer
+    bool getParam(AsyncWebServerRequest* request, const char* key, char* out, size_t maxLen) {
+        if (!request->hasParam(key, true)) return false;
+        const String& val = request->getParam(key, true)->value();
+        if (val.length() == 0) return false;
+        strncpy(out, val.c_str(), maxLen - 1);
+        out[maxLen - 1] = '\0';
+        return true;
+    }
 
     // Schedule a connected station for auto-disconnect
     void scheduleKick(uint16_t aid) {
@@ -56,19 +109,25 @@ private:
         portEXIT_CRITICAL(&kickMux);
     }
 
-    // Event-driven MAC capture -> forwards directly to AdminLogger
+    // Event-driven MAC capture -> skips Admin, forwards students to AdminLogger
     void handleStationConnected(const uint8_t* mac, uint16_t aid) {
         if (!adminLogger) return;
-
-        // Only capture MACs and auto-disconnect during SESSION_MODE
-        if (adminLogger->getMode() != SESSION_MODE) {
-            if (enable_debug) Serial.println("[WIFI] Device connected (Admin/Non-session mode; staying connected).");
-            return;
-        }
 
         char macStr[18];
         snprintf(macStr, sizeof(macStr), "%02X:%02X:%02X:%02X:%02X:%02X",
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+        // Never log or disconnect the Admin device
+        if (adminLogger->isAdminMac(macStr)) {
+            if (enable_debug) Serial.printf("[WIFI] Admin connected (%s). Staying connected.\n", macStr);
+            return;
+        }
+
+        // Only capture MACs and auto-disconnect during SESSION_MODE
+        if (adminLogger->getMode() != SESSION_MODE) {
+            if (enable_debug) Serial.println("[WIFI] Device connected (Non-session mode; staying connected).");
+            return;
+        }
 
         adminLogger->storeCapturedMac(macStr);
         scheduleKick(aid);
@@ -81,7 +140,7 @@ public:
         memset(kickQueue, 0, sizeof(kickQueue));
     }
 
-    // 1. Bind AdminLogger as the controller for captured MACs
+    // 1. Bind AdminLogger as the controller for captured MACs and Admin checks
     void bindAdminLogger(AdminLogger* logger) {
         adminLogger = logger;
     }
@@ -91,7 +150,7 @@ public:
         disconnectDelayMs = ms;
     }
 
-    // 2. Router: Link a URL path to an HTML file stored in LittleFS
+    // 2. Standard router: Link a URL path to an HTML file stored in LittleFS
     void addRoute(const char* uri, const char* htmlFilePath) {
         String path = htmlFilePath;
         server.on(uri, HTTP_GET, [path](AsyncWebServerRequest* request) {
@@ -107,11 +166,334 @@ public:
         }
     }
 
+    // 3. Smart root ("/"):
+    //    - Admin MAC               -> adminHtmlPath
+    //    - Student + EDIT_MODE     -> enrollHtmlPath
+    //    - Student + SESSION_MODE  -> confirmHtmlPath
+    //    - Student + Stopped       -> Idle notice
+    void addSmartRootRoute(const char* confirmHtmlPath, const char* enrollHtmlPath, const char* adminHtmlPath) {
+        String cPath = confirmHtmlPath;
+        String ePath = enrollHtmlPath;
+        String aPath = adminHtmlPath;
+
+        server.on("/", HTTP_GET, [this, cPath, ePath, aPath](AsyncWebServerRequest* request) {
+            if (this->isClientAdmin(request->client()->remoteIP())) {
+                if (LittleFS.exists(aPath)) {
+                    request->send(LittleFS, aPath, "text/html");
+                } else {
+                    request->send(404, "text/plain", "Admin page not found: " + aPath);
+                }
+                return;
+            }
+
+            if (!this->adminLogger) {
+                request->send(503, "text/plain", "System not initialized");
+                return;
+            }
+
+            SystemMode currentMode = this->adminLogger->getMode();
+
+            if (currentMode == EDIT_MODE) {
+                if (LittleFS.exists(ePath)) {
+                    request->send(LittleFS, ePath, "text/html");
+                } else {
+                    request->send(404, "text/plain", "Enroll page not found: " + ePath);
+                }
+            } else if (currentMode == SESSION_MODE) {
+                if (LittleFS.exists(cPath)) {
+                    request->send(LittleFS, cPath, "text/html");
+                } else {
+                    request->send(404, "text/plain", "Confirmation page not found: " + cPath);
+                }
+            } else {
+                request->send(200, "text/html",
+                    "<!DOCTYPE html><html><body style='background:#0d0f14;color:#e6edf3;"
+                    "font-family:sans-serif;display:flex;justify-content:center;align-items:center;"
+                    "height:100vh;margin:0;'><h3>No active session. Please wait for your instructor.</h3></body></html>");
+            }
+        });
+
+        if (enable_debug) {
+            Serial.printf("[WIFI] Smart Root linked: / -> %s (Start) | %s (Enroll) | %s (Admin)\n",
+                          confirmHtmlPath, enrollHtmlPath, adminHtmlPath);
+        }
+    }
+
+    // 4. Protected route: Requires Admin username & password if accessed directly
+    void addProtectedRoute(const char* uri, const char* htmlFilePath) {
+        String path = htmlFilePath;
+
+        server.on(uri, HTTP_GET, [this, path](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+            if (LittleFS.exists(path)) {
+                request->send(LittleFS, path, "text/html");
+            } else {
+                request->send(404, "text/plain", "Page not found: " + path);
+            }
+        });
+
+        if (enable_debug) {
+            Serial.printf("[WIFI] Protected route linked: %s -> %s\n", uri, htmlFilePath);
+        }
+    }
+
+    // 5. Register all Admin & Student REST API endpoints
+    void registerApiRoutes() {
+        // STUDENT SELF-ENROLL: POST /api/student/enroll (name, roll)
+        server.on("/api/student/enroll", HTTP_POST, [this](AsyncWebServerRequest* request) {
+            if (!this->adminLogger || this->adminLogger->getMode() != EDIT_MODE) {
+                request->send(403, "text/plain", "Enrollment is currently closed.");
+                return;
+            }
+
+            const ClassRecord* active = this->adminLogger->getActiveClass();
+            if (!active) {
+                request->send(400, "text/plain", "No active class selected.");
+                return;
+            }
+
+            char name[32], roll[10], mac[18];
+            if (!this->getParam(request, "name", name, sizeof(name)) ||
+                !this->getParam(request, "roll", roll, sizeof(roll))) {
+                request->send(400, "text/plain", "Missing name or roll number.");
+                return;
+            }
+
+            if (!this->getClientMac(request->client()->remoteIP(), mac, sizeof(mac))) {
+                request->send(500, "text/plain", "Could not detect device MAC.");
+                return;
+            }
+
+            // Add student if new (returns false if already in StudentDB from another class, which is fine)
+            this->adminLogger->addStudent(name, roll, mac);
+
+            // Enroll student in the active class and notify the Admin UI
+            if (this->adminLogger->linkStudentAndClass(roll, active->classCode)) {
+                this->adminLogger->notifyStudentEnrolled(name, roll);
+                request->send(200, "text/plain", "Enrolled successfully! You may disconnect now.");
+            } else {
+                request->send(500, "text/plain", "Failed to enroll in class.");
+            }
+        });
+
+        // TAB 1-4 Dropdowns: GET /api/classes
+        server.on("/api/classes", HTTP_GET, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            ClassRecord list[MAX_CLASSES];
+            size_t count = this->adminLogger->getClasses(list, MAX_CLASSES);
+
+            AsyncResponseStream* response = request->beginResponseStream("application/json");
+            response->print("[");
+            for (size_t i = 0; i < count; i++) {
+                if (i > 0) response->print(",");
+                response->printf("{\"code\":\"%s\",\"name\":\"%s\",\"active\":%s}",
+                                 list[i].classCode,
+                                 list[i].className,
+                                 list[i].isActive ? "true" : "false");
+            }
+            response->print("]");
+            request->send(response);
+        });
+
+        // TAB 1: POST /api/session/control (code, action="start" | "enroll" | "stop")
+        server.on("/api/session/control", HTTP_POST, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            char code[16] = {0};
+            char action[12] = {0};
+            if (!this->getParam(request, "action", action, sizeof(action))) {
+                request->send(400, "text/plain", "Missing action");
+                return;
+            }
+
+            if (strcasecmp(action, "stop") == 0) {
+                const ClassRecord* active = this->adminLogger->getActiveClass();
+                if (active) {
+                    this->adminLogger->setClassStatus(active->classCode, false);
+                }
+                this->adminLogger->setMode(VERIFY_MODE);
+                request->send(200, "text/plain", "Session stopped");
+                return;
+            }
+
+            if (!this->getParam(request, "code", code, sizeof(code))) {
+                request->send(400, "text/plain", "Missing class code");
+                return;
+            }
+
+            if (!this->adminLogger->setClassStatus(code, true)) {
+                request->send(404, "text/plain", "Class not found");
+                return;
+            }
+
+            if (strcasecmp(action, "start") == 0) {
+                this->adminLogger->setMode(SESSION_MODE);
+                request->send(200, "text/plain", "Attendance started");
+            } else if (strcasecmp(action, "enroll") == 0) {
+                this->adminLogger->resetEnrollStatus();
+                this->adminLogger->setMode(EDIT_MODE); // EDIT_MODE = Enroll (no auto-kick)
+                request->send(200, "text/plain", "Enroll mode started");
+            } else {
+                request->send(400, "text/plain", "Invalid action");
+            }
+        });
+
+        // TAB 1 Notification: GET /api/enroll/status
+        server.on("/api/enroll/status", HTTP_GET, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            char lastStudent[48];
+            size_t count = 0;
+            bool added = this->adminLogger->getEnrollStatus(lastStudent, sizeof(lastStudent), count);
+
+            char buf[128];
+            snprintf(buf, sizeof(buf),
+                     "{\"added\":%s,\"lastStudent\":\"%s\",\"count\":%u}",
+                     added ? "true" : "false",
+                     lastStudent,
+                     static_cast<unsigned>(count));
+            request->send(200, "application/json", buf);
+        });
+
+        // TAB 2: POST /api/class/add (name, code, start, end)
+        server.on("/api/class/add", HTTP_POST, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            char name[32], code[16], start[8], end[8];
+            if (!this->getParam(request, "name",  name,  sizeof(name))  ||
+                !this->getParam(request, "code",  code,  sizeof(code))  ||
+                !this->getParam(request, "start", start, sizeof(start)) ||
+                !this->getParam(request, "end",   end,   sizeof(end))) {
+                request->send(400, "text/plain", "Missing name, code, start, or end");
+                return;
+            }
+
+            if (this->adminLogger->addClass(name, start, end, code, false)) {
+                request->send(201, "text/plain", "Class created");
+            } else {
+                request->send(409, "text/plain", "Duplicate class code or 32-class limit reached");
+            }
+        });
+
+        // TAB 3: POST /api/class/delete (code)
+        server.on("/api/class/delete", HTTP_POST, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            char code[16];
+            if (!this->getParam(request, "code", code, sizeof(code))) {
+                request->send(400, "text/plain", "Missing class code");
+                return;
+            }
+
+            if (this->adminLogger->deleteClass(code)) {
+                request->send(200, "text/plain", "Class deleted");
+            } else {
+                request->send(404, "text/plain", "Class not found");
+            }
+        });
+
+        // TAB 4: GET /api/export?code=CS101&date=2026-11-29
+        server.on("/api/export", HTTP_GET, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            if (!request->hasParam("code") || !request->hasParam("date")) {
+                request->send(400, "text/plain", "Missing code or date");
+                return;
+            }
+
+            char code[16] = {0};
+            char date[16] = {0};
+            strncpy(code, request->getParam("code")->value().c_str(), sizeof(code) - 1);
+            strncpy(date, request->getParam("date")->value().c_str(), sizeof(date) - 1);
+
+            char filePath[64];
+            if (!this->adminLogger->generateAttendanceCSV(code, date, filePath, sizeof(filePath))) {
+                request->send(404, "text/plain", "Class not found or CSV write failed");
+                return;
+            }
+
+            // Stream file directly from LittleFS as a forced download
+            request->send(LittleFS, filePath, "text/csv", true);
+        });
+
+        // Utility: GET /api/status
+        server.on("/api/status", HTTP_GET, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            const ClassRecord* active = this->adminLogger->getActiveClass();
+            char buf[160];
+            snprintf(buf, sizeof(buf),
+                     "{\"mode\":%d,\"captured\":%u,\"activeClass\":\"%s\"}",
+                     static_cast<int>(this->adminLogger->getMode()),
+                     static_cast<unsigned>(this->adminLogger->getCapturedCount()),
+                     active ? active->classCode : "NONE");
+            request->send(200, "application/json", buf);
+        });
+
+        // Utility: POST /api/clear
+        server.on("/api/clear", HTTP_POST, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            this->adminLogger->clearCapturedMacs();
+            request->send(200, "text/plain", "Captured MACs cleared");
+        });
+
+        // Utility: POST /api/verify
+        server.on("/api/verify", HTTP_POST, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            size_t present = this->adminLogger->verifyAttendance();
+            char buf[64];
+            snprintf(buf, sizeof(buf), "Verified: %u enrolled students present", static_cast<unsigned>(present));
+            request->send(200, "text/plain", buf);
+        });
+
+        // Utility: POST /api/student/add (name, roll, mac)
+        server.on("/api/student/add", HTTP_POST, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            char name[32], roll[10], mac[18];
+            if (!this->getParam(request, "name", name, sizeof(name)) ||
+                !this->getParam(request, "roll", roll, sizeof(roll)) ||
+                !this->getParam(request, "mac",  mac,  sizeof(mac))) {
+                request->send(400, "text/plain", "Missing name, roll, or mac");
+                return;
+            }
+            if (this->adminLogger->addStudent(name, roll, mac)) {
+                request->send(201, "text/plain", "Student added");
+            } else {
+                request->send(409, "text/plain", "Duplicate or DB full");
+            }
+        });
+
+        // Utility: POST /api/link (roll, code)
+        server.on("/api/link", HTTP_POST, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            char roll[10], code[16];
+            if (!this->getParam(request, "roll", roll, sizeof(roll)) ||
+                !this->getParam(request, "code", code, sizeof(code))) {
+                request->send(400, "text/plain", "Missing roll or class code");
+                return;
+            }
+            if (this->adminLogger->linkStudentAndClass(roll, code)) {
+                request->send(200, "text/plain", "Student enrolled in class");
+            } else {
+                request->send(404, "text/plain", "Student or class not found");
+            }
+        });
+
+        if (enable_debug) {
+            Serial.println("[WIFI] REST API routes registered.");
+        }
+    }
+
     AsyncWebServer& getServer() {
         return server;
     }
 
-    // 3. Start Open Soft-AP, Captive Portal DNS, MAC capture, and Web Server
+    // 6. Start Open Soft-AP, Captive Portal DNS, MAC capture, and Web Server
     bool begin(const char* ssid, const char* password = nullptr, int maxConnections = MAX_AP_STATIONS) {
         if (!LittleFS.begin(true)) {
             if (enable_debug) Serial.println("[WIFI] LittleFS mount failed.");
@@ -153,7 +535,7 @@ public:
         return true;
     }
 
-    // 4. Call this inside Arduino loop() to process DNS and auto-disconnect timers
+    // 7. Call this inside Arduino loop() to process DNS and auto-disconnect timers
     void loop() {
         dnsServer.processNextRequest();
 

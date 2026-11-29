@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Attendance Admin</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #0d0f14; color: #e6edf3; padding: 16px; max-width: 680px; margin: 0 auto; }
+
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid #21262d;
+    }
+    h1 { font-size: 1.2rem; color: #a371f7; }
+    .badge {
+      background: #1f2937; color: #8b949e; padding: 4px 10px;
+      border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+    }
+    .badge.active { background: rgba(46, 160, 67, 0.2); color: #3fb950; }
+    .badge.enroll { background: rgba(163, 113, 247, 0.2); color: #d2a8ff; }
+
+    /* 4-Tab Navigation */
+    .tabs {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      background: #161b22; color: #8b949e; border: 1px solid #30363d;
+      padding: 10px 6px; border-radius: 8px; font-size: 0.85rem;
+      font-weight: 600; cursor: pointer; transition: 0.15s;
+    }
+    .tab-btn.active {
+      background: #21262d; color: #e6edf3; border-color: #a371f7;
+    }
+
+    /* Tab Panels */
+    .panel {
+      display: none; background: #161b22; border: 1px solid #30363d;
+      border-radius: 12px; padding: 18px; margin-bottom: 16px;
+    }
+    .panel.active { display: block; }
+    h2 { font-size: 1rem; margin-bottom: 14px; color: #c9d1d9; }
+
+    label { display: block; font-size: 0.8rem; color: #8b949e; margin-bottom: 6px; }
+    .field { margin-bottom: 12px; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row > * { flex: 1; }
+    .row > button { flex: 0 0 auto; }
+
+    input, select, button {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid #30363d; background: #0d1117;
+      color: #e6edf3; font-size: 0.9rem;
+    }
+    button {
+      cursor: pointer; font-weight: 600; border: none; transition: 0.15s;
+    }
+    .btn-start  { background: #238636; color: #fff; }
+    .btn-start:hover  { background: #2ea043; }
+    .btn-enroll { background: #6e40c9; color: #fff; }
+    .btn-enroll:hover { background: #8957e5; }
+    .btn-stop   { background: #da3633; color: #fff; }
+    .btn-stop:hover   { background: #f85149; }
+    .btn-primary { background: #1f6feb; color: #fff; }
+    .btn-primary:hover { background: #388bfd; }
+
+    .mode-group { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+
+    /* Enroll Notification Box */
+    .notify {
+      display: none; margin-top: 14px; padding: 12px; border-radius: 8px;
+      background: rgba(110, 64, 201, 0.12); border: 1px solid #6e40c9;
+      font-size: 0.85rem; color: #d2a8ff;
+    }
+    .notify.show { display: block; }
+
+    /* Collapsible Add-Class Dropdown Form */
+    details {
+      background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 12px;
+    }
+    summary {
+      cursor: pointer; font-weight: 600; font-size: 0.9rem; color: #e6edf3;
+      list-style: none; display: flex; justify-content: space-between;
+    }
+    summary::after { content: "▼"; font-size: 0.75rem; color: #8b949e; }
+    details[open] summary { margin-bottom: 14px; }
+    details[open] summary::after { content: "▲"; }
+
+    /* Response Log */
+    .log-box {
+      background: #161b22; border: 1px solid #30363d; border-radius: 10px;
+      padding: 12px; font-family: monospace; font-size: 0.82rem; color: #8b949e;
+      min-height: 42px; white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Attendance Admin</h1>
+    <span class="badge" id="stateBadge">IDLE</span>
+  </header>
+
+  <!-- 4 List Tabs -->
+  <div class="tabs">
+    <button class="tab-btn active" onclick="openTab('tab-session', this)">1. Session</button>
+    <button class="tab-btn" onclick="openTab('tab-add', this)">2. Add Class</button>
+    <button class="tab-btn" onclick="openTab('tab-delete', this)">3. Delete</button>
+    <button class="tab-btn" onclick="openTab('tab-export', this)">4. Download</button>
+  </div>
+
+  <!-- TAB 1: Session Control (Start / Enroll / Stop) -->
+  <div id="tab-session" class="panel active">
+    <h2>Class Session Control</h2>
+    <div class="field">
+      <label for="sessionClass">Enter the class code</label>
+      <select id="sessionClass">
+        <option value="">-- Loading classes --</option>
+      </select>
+    </div>
+
+    <div class="mode-group">
+      <button class="btn-start"  onclick="setClassMode('start')">Start</button>
+      <button class="btn-enroll" onclick="setClassMode('enroll')">Enroll</button>
+      <button class="btn-stop"   onclick="setClassMode('stop')">Stop</button>
+    </div>
+
+    <!-- Enroll Notification -->
+    <div id="enrollNotify" class="notify">
+      <strong>Enroll Mode Active:</strong> Waiting for students to enroll...
+    </div>
+  </div>
+
+  <!-- TAB 2: Add Class (Dropdown Form) -->
+  <div id="tab-add" class="panel">
+    <h2>Create New Class</h2>
+    <details open>
+      <summary>Add Class Form</summary>
+      <div class="field">
+        <label for="cName">Class Name</label>
+        <input id="cName" type="text" placeholder="e.g. Data Structures">
+      </div>
+      <div class="field">
+        <label for="cCode">Class Code</label>
+        <input id="cCode" type="text" placeholder="e.g. CS101">
+      </div>
+      <div class="row field">
+        <div>
+          <label for="cStart">Time From</label>
+          <input id="cStart" type="time" value="09:00">
+        </div>
+        <div>
+          <label for="cEnd">Time To</label>
+          <input id="cEnd" type="time" value="10:00">
+        </div>
+      </div>
+      <button class="btn-primary" onclick="addClass()">Add Class</button>
+    </details>
+  </div>
+
+  <!-- TAB 3: Delete Class (Single Row) -->
+  <div id="tab-delete" class="panel">
+    <h2>Delete Existing Class</h2>
+    <label for="deleteClass">Select class to delete</label>
+    <div class="row">
+      <select id="deleteClass">
+        <option value="">-- Loading classes --</option>
+      </select>
+      <button class="btn-stop" style="padding: 10px 18px;" onclick="deleteClass()">Delete</button>
+    </div>
+  </div>
+
+  <!-- TAB 4: Download Attendance -->
+  <div id="tab-export" class="panel">
+    <h2>Download Attendance</h2>
+    <div class="field">
+      <label for="exportClass">Class Code</label>
+      <select id="exportClass">
+        <option value="">-- Loading classes --</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="exportDate">Date</label>
+      <input id="exportDate" type="date">
+    </div>
+    <button class="btn-start" onclick="downloadAttendance()">Download CSV</button>
+  </div>
+
+  <!-- Status Log -->
+  <div class="log-box" id="log">Ready.</div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const log = msg => { $('log').textContent = msg; };
+    let enrollPollTimer = null;
+
+    // Tab switcher
+    function openTab(panelId, btn) {
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      $(panelId).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    // Populate all 3 class dropdowns from GET /api/classes
+    async function loadClasses() {
+      const selects = [$('sessionClass'), $('deleteClass'), $('exportClass')];
+      try {
+        const res = await fetch('/api/classes');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const list = await res.json(); // Expects: [{"code":"CS101","name":"Data Structures"}, ...]
+
+        selects.forEach(sel => {
+          sel.innerHTML = list.length
+            ? list.map(c => `<option value="${c.code}">${c.code} - ${c.name}</option>`).join('')
+            : '<option value="">No classes available</option>';
+        });
+      } catch (e) {
+        selects.forEach(sel => sel.innerHTML = '<option value="">-- No classes loaded --</option>');
+        log('Could not load classes (API not wired yet): ' + e.message);
+      }
+    }
+
+    // Helper for form-encoded POST requests
+    async function postForm(url, data) {
+      const res = await fetch(url, { method: 'POST', body: new URLSearchParams(data) });
+      const text = await res.text();
+      log(`${res.status}: ${text}`);
+      return res.ok;
+    }
+
+    // Tab 1: Start / Enroll / Stop
+    async function setClassMode(action) {
+      const code = $('sessionClass').value;
+      if (!code && action !== 'stop') return log('Please select a class first.');
+
+      const ok = await postForm('/api/session/control', { code, action });
+      if (!ok) return;
+
+      const badge = $('stateBadge');
+      const notify = $('enrollNotify');
+      clearInterval(enrollPollTimer);
+
+      if (action === 'start') {
+        badge.textContent = `ATTENDANCE: ${code}`;
+        badge.className = 'badge active';
+        notify.classList.remove('show');
+      } else if (action === 'enroll') {
+        badge.textContent = `ENROLL: ${code}`;
+        badge.className = 'badge enroll';
+        notify.classList.add('show');
+        notify.innerHTML = `<strong>Enroll Mode Active (${code}):</strong> Checking for newly added students...`;
+        enrollPollTimer = setInterval(pollEnrollStatus, 2500);
+      } else {
+        badge.textContent = 'STOPPED';
+        badge.className = 'badge';
+        notify.classList.remove('show');
+      }
+    }
+
+    // Poll enrollment notification while in Enroll mode
+    async function pollEnrollStatus() {
+      try {
+        const res = await fetch('/api/enroll/status');
+        if (!res.ok) return;
+        const data = await res.json(); // Expects: {"added":true,"lastStudent":"Adarsh (101)","count":5}
+        const notify = $('enrollNotify');
+        if (data.added) {
+          notify.innerHTML = `<strong>Student Added:</strong> ${data.lastStudent} (Total enrolled this session: ${data.count})`;
+        } else {
+          notify.innerHTML = `<strong>Enroll Mode Active:</strong> No new student added yet (Total: ${data.count || 0})`;
+        }
+      } catch (_) {}
+    }
+
+    // Tab 2: Add Class
+    async function addClass() {
+      const name  = $('cName').value.trim();
+      const code  = $('cCode').value.trim();
+      const start = $('cStart').value;
+      const end   = $('cEnd').value;
+      if (!name || !code || !start || !end) return log('Fill in all class fields.');
+
+      const ok = await postForm('/api/class/add', { name, code, start, end });
+      if (ok) {
+        $('cName').value = '';
+        $('cCode').value = '';
+        loadClasses();
+      }
+    }
+
+    // Tab 3: Delete Class
+    async function deleteClass() {
+      const code = $('deleteClass').value;
+      if (!code) return log('Select a class to delete.');
+      if (!confirm(`Delete class ${code}? This will also clear student enrollments for it.`)) return;
+
+      const ok = await postForm('/api/class/delete', { code });
+      if (ok) loadClasses();
+    }
+
+    // Tab 4: Download Attendance CSV
+    function downloadAttendance() {
+      const code = $('exportClass').value;
+      const date = $('exportDate').value;
+      if (!code || !date) return log('Select both a class code and a date.');
+
+      window.location.href = `/api/export?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}`;
+      log(`Requesting CSV for ${code} on ${date}...`);
+    }
+
+    // Initialize on page load
+    $('exportDate').value = new Date().toISOString().split('T')[0];
+    loadClasses();
+  </script>
+</body>
+</html>

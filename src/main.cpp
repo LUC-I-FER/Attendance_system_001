@@ -37,19 +37,24 @@ void setup() {
         Serial.println("[MAIN] AdminLogger initialization failed!");
     }
 
-    // 2. Bind AdminLogger to WifiUtility
+    // 2. Configure Admin credentials + trusted MAC
+    adminLogger.setAdminAccount("admin", "pass1234", "2A:AE:88:F5:96:9B");
+
+    // 3. Bind AdminLogger to WifiUtility
     wifiUtil.bindAdminLogger(&adminLogger);
 
-    // 3. Link HTML pages from LittleFS to URL routes
-    wifiUtil.addRoute("/", "/index.html");
-    wifiUtil.addRoute("/admin", "/admin.html");
-    wifiUtil.addRoute("/verify", "/verify.html");
+    // 4. Smart root: Start -> /index.html | Enroll -> /enroll.html | Admin -> /admin.html
+    wifiUtil.addSmartRootRoute("/index.html", "/enroll.html", "/admin.html");
 
-    // 4. Start Open Soft-AP and Web Server
+    // 5. Protected direct route to /admin + REST API endpoints
+    wifiUtil.addProtectedRoute("/admin", "/admin.html");
+    wifiUtil.addRoute("/verify", "/verify.html");
+    wifiUtil.registerApiRoutes();
+
+    // 6. Start Open Soft-AP, Captive Portal, and Web Server
     wifiUtil.begin("College_Attendance_AP");
 }
 
 void loop() {
-    // Event-driven: Wi-Fi and AsyncWebServer run on their own FreeRTOS tasks
-    wifiUtil.loop();  // Process DNS and auto-disconnect timers
+    wifiUtil.loop(); // Process DNS and auto-disconnect timers
 }

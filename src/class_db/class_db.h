@@ -275,4 +275,18 @@ public:
         xSemaphoreGive(dbMutex);
         return active;
     }
+
+    // 8. Thread-safe snapshot of all classes into caller's buffer
+    size_t getAllClasses(ClassRecord* outBuffer, size_t maxCount) {
+        if (!outBuffer || maxCount == 0) return 0;
+        if (xSemaphoreTake(dbMutex, portMAX_DELAY) != pdTRUE) return 0;
+
+        size_t count = (classCount < maxCount) ? classCount : maxCount;
+        if (count > 0) {
+            memcpy(outBuffer, classes, count * sizeof(ClassRecord));
+        }
+
+        xSemaphoreGive(dbMutex);
+        return count;
+    }
 };
