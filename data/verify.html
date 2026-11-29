@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Verify Attendance</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      background: #0d0f14; color: #e6edf3;
+      display: flex; align-items: center; justify-content: center;
+      min-height: 100vh; padding: 16px;
+    }
+    .card {
+      background: #161b22; border: 1px solid #30363d; border-radius: 14px;
+      padding: 24px; max-width: 440px; width: 100%;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid #21262d;
+    }
+    h1 { font-size: 1.2rem; color: #a371f7; }
+    a.back {
+      color: #8b949e; text-decoration: none; font-size: 0.85rem;
+      border: 1px solid #30363d; padding: 4px 10px; border-radius: 6px;
+    }
+    a.back:hover { color: #e6edf3; border-color: #8b949e; }
+
+    .stats {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      margin-bottom: 18px;
+    }
+    .stat {
+      background: #0d1117; border: 1px solid #30363d; border-radius: 10px;
+      padding: 12px 8px; text-align: center;
+    }
+    .stat .label { font-size: 0.72rem; color: #8b949e; margin-bottom: 4px; text-transform: uppercase; }
+    .stat .val { font-size: 1rem; font-weight: 700; color: #e6edf3; }
+    .stat .val.highlight { color: #3fb950; }
+
+    .actions { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+    .row { display: flex; gap: 8px; }
+    .row > button { flex: 1; }
+
+    button {
+      width: 100%; padding: 11px 14px; border-radius: 8px; border: none;
+      font-size: 0.92rem; font-weight: 600; cursor: pointer; transition: 0.15s;
+    }
+    .btn-verify  { background: #238636; color: #fff; }
+    .btn-verify:hover  { background: #2ea043; }
+    .btn-refresh { background: #1f6feb; color: #fff; }
+    .btn-refresh:hover { background: #388bfd; }
+    .btn-clear   { background: #da3633; color: #fff; }
+    .btn-clear:hover   { background: #f85149; }
+
+    .result {
+      background: #0d1117; border: 1px solid #30363d; border-radius: 10px;
+      padding: 14px; font-family: monospace; font-size: 0.85rem;
+      color: #8b949e; min-height: 48px; white-space: pre-wrap;
+    }
+    .result.ok  { border-color: #2ea043; color: #3fb950; }
+    .result.err { border-color: #da3633; color: #f85149; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <header>
+      <h1>Attendance Verification</h1>
+      <a class="back" href="/admin">&larr; Admin</a>
+    </header>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="label">Class</div>
+        <div class="val" id="stClass">--</div>
+      </div>
+      <div class="stat">
+        <div class="label">Mode</div>
+        <div class="val" id="stMode">--</div>
+      </div>
+      <div class="stat">
+        <div class="label">Captured</div>
+        <div class="val highlight" id="stCount">0</div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button class="btn-verify" onclick="runVerify()">Verify Attendance Now</button>
+      <div class="row">
+        <button class="btn-refresh" onclick="loadStatus()">Refresh Status</button>
+        <button class="btn-clear" onclick="clearMacs()">Clear MACs</button>
+      </div>
+    </div>
+
+    <div class="result" id="result">Ready. Click "Verify Attendance Now" to cross-check captured MACs against StudentDB.</div>
+  </div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const MODES = ['SESSION', 'ENROLL', 'STOPPED', 'HEAL'];
+
+    function setResult(msg, type = '') {
+      const el = $('result');
+      el.className = 'result' + (type ? ' ' + type : '');
+      el.textContent = msg;
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch('/api/status');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        $('stClass').textContent = data.activeClass || 'NONE';
+        $('stMode').textContent  = MODES[data.mode] ?? data.mode;
+        $('stCount').textContent = data.captured ?? 0;
+      } catch (e) {
+        setResult('Failed to load status: ' + e.message, 'err');
+      }
+    }
+
+    async function runVerify() {
+      setResult('Verifying captured MACs...');
+      try {
+        const res = await fetch('/api/verify', { method: 'POST' });
+        const text = await res.text();
+        setResult(text, res.ok ? 'ok' : 'err');
+        loadStatus();
+      } catch (e) {
+        setResult('Verification request failed: ' + e.message, 'err');
+      }
+    }
+
+    async function clearMacs() {
+      if (!confirm('Clear all captured MAC addresses for the current session?')) return;
+      try {
+        const res = await fetch('/api/clear', { method: 'POST' });
+        const text = await res.text();
+        setResult(text, res.ok ? 'ok' : 'err');
+        loadStatus();
+      } catch (e) {
+        setResult('Clear failed: ' + e.message, 'err');
+      }
+    }
+
+    loadStatus();
+  </script>
+</body>
+</html>

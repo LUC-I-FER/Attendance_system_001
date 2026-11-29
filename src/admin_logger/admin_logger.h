@@ -35,6 +35,7 @@ private:
 
     char capturedMacs[MAX_CAPTURED_MACS][18];
     size_t capturedCount;
+    char lastSessionCode[16];
 
     char lastEnrolledStudent[48];
     size_t enrollSessionCount;
@@ -60,6 +61,7 @@ public:
           mode(SESSION_MODE), enable_debug(debug) {
         memset(&admin, 0, sizeof(admin));
         lastEnrolledStudent[0] = '\0';
+        lastSessionCode[0] = '\0';
         adminMutex = xSemaphoreCreateMutex();
     }
 
@@ -151,6 +153,30 @@ public:
         return setClassStatus(classCode, true);
     }
 
+    // Start (or resume) attendance for classCode.
+    // Automatically clears capturedMacs if switching from a different class.
+    bool startAttendanceSession(const char* classCode, bool& clearedPrevious) {
+        clearedPrevious = false;
+        if (!setClassStatus(classCode, true)) {
+            return false;
+        }
+
+        if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
+            if (lastSessionCode[0] != '\0' && strcasecmp(lastSessionCode, classCode) != 0) {
+                capturedCount = 0;
+                clearedPrevious = true;
+                if (enable_debug) {
+                    Serial.printf("[ADMIN] Switched session %s -> %s. Cleared previous MACs.\n",
+                                  lastSessionCode, classCode);
+                }
+            }
+            copyStr(lastSessionCode, classCode, sizeof(lastSessionCode));
+            mode = SESSION_MODE;
+            xSemaphoreGive(adminMutex);
+        }
+        return true;
+    }
+
     // Snapshot of all classes for GET /api/classes
     size_t getClasses(ClassRecord* outBuffer, size_t maxCount) {
         return classDB.getAllClasses(outBuffer, maxCount);
@@ -188,6 +214,7 @@ public:
     void clearCapturedMacs() {
         if (xSemaphoreTake(adminMutex, portMAX_DELAY) == pdTRUE) {
             capturedCount = 0;
+            lastSessionCode[0] = '\0';
             xSemaphoreGive(adminMutex);
         }
     }
@@ -288,6 +315,9 @@ public:
             if (hasActiveClass && strcasecmp(activeClass.classCode, classCode) == 0) {
                 hasActiveClass = false;
             }
+            if (strcasecmp(lastSessionCode, classCode) == 0) {
+                lastSessionCode[0] = '\0';
+            }
             xSemaphoreGive(adminMutex);
         }
 
@@ -346,6 +376,17 @@ public:
             return false;
         }
         return studentDB.enrollInClass(rollNumber, cls->classBit);
+    }
+
+    // Atomic add + enroll in a single flash write
+    bool addAndEnrollStudent(const char* name, const char* rollNumber,
+                             const char* macAddress, const char* classCode) {
+        ClassRecord* cls = classDB.searchByCode(classCode);
+        if (!cls) {
+            if (enable_debug) Serial.println("[ADMIN] Cannot enroll: class not found.");
+            return false;
+        }
+        return studentDB.addAndEnrollStudent(name, rollNumber, macAddress, cls->classBit);
     }
 
     bool unlinkStudentAndClass(const char* rollNumber, const char* classCode) {

@@ -28,8 +28,8 @@ private:
     PendingKick kickQueue[MAX_AP_STATIONS];
     portMUX_TYPE kickMux = portMUX_INITIALIZER_UNLOCKED;
 
-    // Resolve incoming HTTP client IP to its MAC address
-    bool getClientMac(IPAddress clientIP, char* outMac, size_t maxLen) {
+    // Resolve incoming HTTP client IP to its MAC address (and optionally its AP station AID)
+    bool getClientMac(IPAddress clientIP, char* outMac, size_t maxLen, uint16_t* outAid = nullptr) {
         wifi_sta_list_t wifi_sta_list;
         tcpip_adapter_sta_list_t adapter_sta_list;
         memset(&wifi_sta_list, 0, sizeof(wifi_sta_list));
@@ -44,6 +44,12 @@ private:
                 const uint8_t* mac = adapter_sta_list.sta[i].mac;
                 snprintf(outMac, maxLen, "%02X:%02X:%02X:%02X:%02X:%02X",
                          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+                if (outAid) {
+                    uint16_t aid = 0;
+                    if (esp_wifi_ap_get_sta_aid(mac, &aid) == ESP_OK) {
+                        *outAid = aid;
+                    }
+                }
                 return true;
             }
         }
@@ -81,10 +87,11 @@ private:
     }
 
     // Schedule a connected station for auto-disconnect
-    void scheduleKick(uint16_t aid) {
-        if (disconnectDelayMs == 0) return;
+    void scheduleKick(uint16_t aid, unsigned long customDelayMs = 0) {
+        unsigned long delayMs = (customDelayMs > 0) ? customDelayMs : disconnectDelayMs;
+        if (delayMs == 0 || aid == 0) return;
 
-        unsigned long targetTime = millis() + disconnectDelayMs;
+        unsigned long targetTime = millis() + delayMs;
         portENTER_CRITICAL(&kickMux);
         for (size_t i = 0; i < MAX_AP_STATIONS; i++) {
             if (!kickQueue[i].active || kickQueue[i].aid == aid) {
@@ -253,26 +260,29 @@ public:
             }
 
             char name[32], roll[10], mac[18];
+            uint16_t clientAid = 0;
             if (!this->getParam(request, "name", name, sizeof(name)) ||
                 !this->getParam(request, "roll", roll, sizeof(roll))) {
                 request->send(400, "text/plain", "Missing name or roll number.");
                 return;
             }
 
-            if (!this->getClientMac(request->client()->remoteIP(), mac, sizeof(mac))) {
+            if (!this->getClientMac(request->client()->remoteIP(), mac, sizeof(mac), &clientAid)) {
                 request->send(500, "text/plain", "Could not detect device MAC.");
                 return;
             }
 
-            // Add student if new (returns false if already in StudentDB from another class, which is fine)
-            this->adminLogger->addStudent(name, roll, mac);
-
-            // Enroll student in the active class and notify the Admin UI
-            if (this->adminLogger->linkStudentAndClass(roll, active->classCode)) {
+            // Single atomic flash write: adds student (if new) and sets active class bit
+            if (this->adminLogger->addAndEnrollStudent(name, roll, mac, active->classCode)) {
                 this->adminLogger->notifyStudentEnrolled(name, roll);
-                request->send(200, "text/plain", "Enrolled successfully! You may disconnect now.");
+                request->send(200, "text/plain", "Enrolled successfully! Disconnecting shortly...");
+
+                // Free the AP slot 3 seconds later (never kick the Admin device)
+                if (!this->adminLogger->isAdminMac(mac) && clientAid != 0) {
+                    this->scheduleKick(clientAid, 3000);
+                }
             } else {
-                request->send(500, "text/plain", "Failed to enroll in class.");
+                request->send(409, "text/plain", "Enrollment failed (roll/MAC conflict or DB full).");
             }
         });
 
@@ -322,17 +332,22 @@ public:
                 return;
             }
 
-            if (!this->adminLogger->setClassStatus(code, true)) {
-                request->send(404, "text/plain", "Class not found");
-                return;
-            }
-
             if (strcasecmp(action, "start") == 0) {
-                this->adminLogger->setMode(SESSION_MODE);
-                request->send(200, "text/plain", "Attendance started");
+                bool cleared = false;
+                if (!this->adminLogger->startAttendanceSession(code, cleared)) {
+                    request->send(404, "text/plain", "Class not found");
+                    return;
+                }
+                request->send(200, "text/plain",
+                              cleared ? "Attendance started (previous class MACs cleared)"
+                                      : "Attendance started");
             } else if (strcasecmp(action, "enroll") == 0) {
+                if (!this->adminLogger->setClassStatus(code, true)) {
+                    request->send(404, "text/plain", "Class not found");
+                    return;
+                }
                 this->adminLogger->resetEnrollStatus();
-                this->adminLogger->setMode(EDIT_MODE); // EDIT_MODE = Enroll (no auto-kick)
+                this->adminLogger->setMode(EDIT_MODE); // EDIT_MODE = Enroll (kick only after submit)
                 request->send(200, "text/plain", "Enroll mode started");
             } else {
                 request->send(400, "text/plain", "Invalid action");
@@ -539,7 +554,9 @@ public:
     void loop() {
         dnsServer.processNextRequest();
 
-        if (!adminLogger || adminLogger->getMode() != SESSION_MODE) return;
+        if (!adminLogger) return;
+        SystemMode currentMode = adminLogger->getMode();
+        if (currentMode != SESSION_MODE && currentMode != EDIT_MODE) return;
 
         unsigned long now = millis();
         uint16_t aidToKick = 0;

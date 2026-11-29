@@ -189,6 +189,59 @@ public:
         return saved;
     }
 
+    // 2b. Atomic add + enroll in a single LittleFS write
+    //     - New student: inserts with classBit already set (1 write)
+    //     - Existing student (same MAC): sets classBit if not already set (0 or 1 write)
+    //     - Roll/MAC mismatch: rejects to prevent accidental hijacking
+    bool addAndEnrollStudent(const char* name, const char* rollNumber,
+                             const char* macAddress, uint8_t classBit) {
+        if (!students || classBit >= MAX_CLASS_BITS) return false;
+        if (xSemaphoreTake(dbMutex, portMAX_DELAY) != pdTRUE) return false;
+
+        Student* byRoll = findByRollUnlocked(rollNumber);
+        if (byRoll != nullptr) {
+            if (strcasecmp(byRoll->macAddress, macAddress) != 0) {
+                if (enable_debug) Serial.println("[STUDENT_DB] Roll number already bound to another MAC.");
+                xSemaphoreGive(dbMutex);
+                return false;
+            }
+
+            // Already enrolled in this class -> skip flash write completely
+            if ((byRoll->classMask & (1UL << classBit)) != 0) {
+                xSemaphoreGive(dbMutex);
+                return true;
+            }
+
+            byRoll->classMask |= (1UL << classBit);
+            bool saved = saveStudentsUnlocked();
+            xSemaphoreGive(dbMutex);
+            return saved;
+        }
+
+        if (findByMacUnlocked(macAddress) != nullptr) {
+            if (enable_debug) Serial.println("[STUDENT_DB] MAC already registered under another roll number.");
+            xSemaphoreGive(dbMutex);
+            return false;
+        }
+
+        if (studentCount >= MAX_STUDENTS) {
+            if (enable_debug) Serial.println("[STUDENT_DB] Database is full.");
+            xSemaphoreGive(dbMutex);
+            return false;
+        }
+
+        Student& s = students[studentCount];
+        copyStr(s.name, name, sizeof(s.name));
+        copyStr(s.rollNumber, rollNumber, sizeof(s.rollNumber));
+        copyStr(s.macAddress, macAddress, sizeof(s.macAddress));
+        s.classMask = (1UL << classBit);
+        studentCount++;
+
+        bool saved = saveStudentsUnlocked();
+        xSemaphoreGive(dbMutex);
+        return saved;
+    }
+
     // 3. Delete a student by roll number (O(1) swap-with-last removal)
     bool deleteStudent(const char* rollNumber) {
         if (!students) return false;
