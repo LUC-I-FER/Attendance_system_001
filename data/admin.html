@@ -20,14 +20,14 @@
     .badge.active { background: rgba(46, 160, 67, 0.2); color: #3fb950; }
     .badge.enroll { background: rgba(163, 113, 247, 0.2); color: #d2a8ff; }
 
-    /* 4-Tab Navigation */
+    /* 5-Tab Navigation */
     .tabs {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
       margin-bottom: 16px;
     }
     .tab-btn {
       background: #161b22; color: #8b949e; border: 1px solid #30363d;
-      padding: 10px 6px; border-radius: 8px; font-size: 0.85rem;
+      padding: 10px 4px; border-radius: 8px; font-size: 0.8rem;
       font-weight: 600; cursor: pointer; transition: 0.15s;
     }
     .tab-btn.active {
@@ -75,17 +75,32 @@
     }
     .notify.show { display: block; }
 
-    /* Collapsible Add-Class Dropdown Form */
+    /* Collapsible Forms & Student List Group */
     details {
       background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 12px;
     }
     summary {
       cursor: pointer; font-weight: 600; font-size: 0.9rem; color: #e6edf3;
-      list-style: none; display: flex; justify-content: space-between;
+      list-style: none; display: flex; justify-content: space-between; align-items: center;
     }
     summary::after { content: "▼"; font-size: 0.75rem; color: #8b949e; }
-    details[open] summary { margin-bottom: 14px; }
+    details[open] summary { margin-bottom: 12px; }
     details[open] summary::after { content: "▲"; }
+
+    .student-list {
+      display: flex; flex-direction: column; gap: 8px; margin-top: 12px;
+      max-height: 420px; overflow-y: auto;
+    }
+    .student-item { padding: 10px 12px; }
+    .student-meta {
+      font-size: 0.78rem; color: #8b949e; padding-top: 8px; border-top: 1px solid #21262d;
+    }
+    .class-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .pill {
+      background: rgba(163, 113, 247, 0.15); color: #d2a8ff;
+      border: 1px solid #6e40c9; padding: 3px 8px; border-radius: 999px;
+      font-size: 0.78rem; font-weight: 600;
+    }
 
     /* Response Log */
     .log-box {
@@ -102,12 +117,13 @@
     <span class="badge" id="stateBadge">IDLE</span>
   </header>
 
-  <!-- 4 List Tabs -->
+  <!-- 5 List Tabs -->
   <div class="tabs">
     <button class="tab-btn active" onclick="openTab('tab-session', this)">1. Session</button>
     <button class="tab-btn" onclick="openTab('tab-add', this)">2. Add Class</button>
     <button class="tab-btn" onclick="openTab('tab-delete', this)">3. Delete</button>
     <button class="tab-btn" onclick="openTab('tab-export', this)">4. Download</button>
+    <button class="tab-btn" onclick="openTab('tab-students', this); loadStudents();">5. Students</button>
   </div>
 
   <!-- TAB 1: Session Control (Start / Enroll / Stop) -->
@@ -187,6 +203,18 @@
     <button class="btn-start" onclick="downloadAttendance()">Download CSV</button>
   </div>
 
+  <!-- TAB 5: Student Information (Expandable List Group) -->
+  <div id="tab-students" class="panel">
+    <h2>Enrolled Students</h2>
+    <div class="row">
+      <input id="studentSearch" type="text" placeholder="Search by Roll No or Name..." oninput="renderStudents()">
+      <button class="btn-primary" style="padding: 10px 14px;" onclick="loadStudents()">Refresh</button>
+    </div>
+    <div id="studentList" class="student-list">
+      <div style="color:#8b949e; font-size:0.85rem;">Click Refresh to load students.</div>
+    </div>
+  </div>
+
   <!-- Status Log -->
   <div class="log-box" id="log">Ready.</div>
 
@@ -194,6 +222,8 @@
     const $ = id => document.getElementById(id);
     const log = msg => { $('log').textContent = msg; };
     let enrollPollTimer = null;
+    let cachedClasses = [];
+    let cachedStudents = [];
 
     // Tab switcher
     function openTab(panelId, btn) {
@@ -203,13 +233,14 @@
       btn.classList.add('active');
     }
 
-    // Populate all 3 class dropdowns from GET /api/classes
+    // Populate all 3 class dropdowns and cache class bitmask map from GET /api/classes
     async function loadClasses() {
       const selects = [$('sessionClass'), $('deleteClass'), $('exportClass')];
       try {
         const res = await fetch('/api/classes');
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        const list = await res.json(); // Expects: [{"code":"CS101","name":"Data Structures"}, ...]
+        const list = await res.json(); // Expects: [{"code":"CS101","name":"Data Structures","active":false,"bit":0}, ...]
+        cachedClasses = list;
 
         selects.forEach(sel => {
           sel.innerHTML = list.length
@@ -218,7 +249,7 @@
         });
       } catch (e) {
         selects.forEach(sel => sel.innerHTML = '<option value="">-- No classes loaded --</option>');
-        log('Could not load classes (API not wired yet): ' + e.message);
+        log('Could not load classes: ' + e.message);
       }
     }
 
@@ -264,7 +295,7 @@
       try {
         const res = await fetch('/api/enroll/status');
         if (!res.ok) return;
-        const data = await res.json(); // Expects: {"added":true,"lastStudent":"Adarsh (101)","count":5}
+        const data = await res.json();
         const notify = $('enrollNotify');
         if (data.added) {
           notify.innerHTML = `<strong>Student Added:</strong> ${data.lastStudent} (Total enrolled this session: ${data.count})`;
@@ -308,6 +339,56 @@
 
       window.location.href = `/api/export?code=${encodeURIComponent(code)}&date=${encodeURIComponent(date)}`;
       log(`Requesting CSV for ${code} on ${date}...`);
+    }
+
+    // Tab 5: Fetch students from GET /api/students
+    async function loadStudents() {
+      const container = $('studentList');
+      container.innerHTML = '<div style="color:#8b949e; font-size:0.85rem;">Loading students...</div>';
+      try {
+        if (!cachedClasses.length) await loadClasses();
+        const res = await fetch('/api/students');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        cachedStudents = await res.json();
+        renderStudents();
+      } catch (e) {
+        container.innerHTML = `<div style="color:#f85149; font-size:0.85rem;">Failed to load: ${e.message}</div>`;
+      }
+    }
+
+    // Filter and render expandable student list
+    function renderStudents() {
+      const container = $('studentList');
+      const q = ($('studentSearch').value || '').trim().toLowerCase();
+
+      const filtered = cachedStudents.filter(s =>
+        s.roll.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)
+      );
+
+      if (!filtered.length) {
+        container.innerHTML = '<div style="color:#8b949e; font-size:0.85rem;">No students found.</div>';
+        return;
+      }
+
+      container.innerHTML = filtered.map(s => {
+        const opted = cachedClasses.filter(c => ((s.mask >>> c.bit) & 1) === 1);
+        const pills = opted.length
+          ? opted.map(c => `<span class="pill">${c.code} - ${c.name}</span>`).join('')
+          : '<span style="color:#8b949e; font-size:0.8rem;">Not enrolled in any class</span>';
+
+        return `
+          <details class="student-item">
+            <summary>
+              <span><strong>${s.roll}</strong> &mdash; ${s.name}</span>
+              <span class="badge" style="margin-right:8px;">${opted.length} class${opted.length === 1 ? '' : 'es'}</span>
+            </summary>
+            <div class="student-meta">
+              <div>MAC: <code>${s.mac}</code></div>
+              <div class="class-pills">${pills}</div>
+            </div>
+          </details>
+        `;
+      }).join('');
     }
 
     // Initialize on page load

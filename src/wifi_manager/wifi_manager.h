@@ -286,7 +286,7 @@ public:
             }
         });
 
-        // TAB 1-4 Dropdowns: GET /api/classes
+        // TAB 1-5 Dropdowns & Bitmask Map: GET /api/classes
         server.on("/api/classes", HTTP_GET, [this](AsyncWebServerRequest* request) {
             if (!this->isAdminAuthorized(request)) return;
 
@@ -297,10 +297,36 @@ public:
             response->print("[");
             for (size_t i = 0; i < count; i++) {
                 if (i > 0) response->print(",");
-                response->printf("{\"code\":\"%s\",\"name\":\"%s\",\"active\":%s}",
+                response->printf("{\"code\":\"%s\",\"name\":\"%s\",\"active\":%s,\"bit\":%u}",
                                  list[i].classCode,
                                  list[i].className,
-                                 list[i].isActive ? "true" : "false");
+                                 list[i].isActive ? "true" : "false",
+                                 list[i].classBit);
+            }
+            response->print("]");
+            request->send(response);
+        });
+
+        // TAB 5: GET /api/students -> streams all students with their 32-bit classMask
+        server.on("/api/students", HTTP_GET, [this](AsyncWebServerRequest* request) {
+            if (!this->isAdminAuthorized(request)) return;
+
+            size_t count = this->adminLogger->getStudentCount();
+            AsyncResponseStream* response = request->beginResponseStream("application/json");
+            response->print("[");
+
+            Student s;
+            bool first = true;
+            for (size_t i = 0; i < count; i++) {
+                if (this->adminLogger->getStudentAt(i, s)) {
+                    if (!first) response->print(",");
+                    first = false;
+                    response->printf("{\"roll\":\"%s\",\"name\":\"%s\",\"mac\":\"%s\",\"mask\":%lu}",
+                                     s.rollNumber,
+                                     s.name,
+                                     s.macAddress,
+                                     static_cast<unsigned long>(s.classMask));
+                }
             }
             response->print("]");
             request->send(response);

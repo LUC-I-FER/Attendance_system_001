@@ -182,6 +182,15 @@ public:
         return classDB.getAllClasses(outBuffer, maxCount);
     }
 
+    // Student listing helpers for GET /api/students
+    size_t getStudentCount() {
+        return studentDB.getStudentCount();
+    }
+
+    bool getStudentAt(size_t index, Student& outStudent) {
+        return studentDB.getStudentAt(index, outStudent);
+    }
+
     // 2. Store a captured MAC address (thread-safe, ignores duplicates)
     bool storeCapturedMac(const char* macAddress) {
         if (!macAddress || macAddress[0] == '\0') return false;

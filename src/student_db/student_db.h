@@ -355,4 +355,26 @@ public:
         xSemaphoreGive(dbMutex);
         return saved;
     }
+
+    // 11. Thread-safe student count
+    size_t getStudentCount() {
+        if (xSemaphoreTake(dbMutex, portMAX_DELAY) != pdTRUE) return 0;
+        size_t count = studentCount;
+        xSemaphoreGive(dbMutex);
+        return count;
+    }
+
+    // 12. Thread-safe copy of a single student by index
+    bool getStudentAt(size_t index, Student& outStudent) {
+        if (!students) return false;
+        if (xSemaphoreTake(dbMutex, portMAX_DELAY) != pdTRUE) return false;
+
+        bool ok = false;
+        if (index < studentCount) {
+            outStudent = students[index];
+            ok = true;
+        }
+        xSemaphoreGive(dbMutex);
+        return ok;
+    }
 };
